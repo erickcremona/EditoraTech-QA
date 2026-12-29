@@ -79,5 +79,19 @@ jobs:
             echo 'docker_cli=missing'
           fi
           if command -v podman >/dev/null; then echo 'podman_cli=available'; else echo 'podman_cli=missing'; fi
+          # Read-only checks; do not start a container, alter daemon settings or use sudo.
+          if command -v docker >/dev/null; then
+            options=$(docker info --format '{{json .SecurityOptions}}' 2>/dev/null) || options='[]'
+            case "$options" in *name=userns*) echo 'docker_userns_remap=reported';; *) echo 'docker_userns_remap=not_reported';; esac
+            case "$options" in *name=rootless*) echo 'docker_rootless=reported';; *) echo 'docker_rootless=not_reported';; esac
+            case "$options" in *name=seccomp*) echo 'docker_seccomp=reported';; *) echo 'docker_seccomp=not_reported';; esac
+          fi
+          for mapping in subuid subgid; do
+            mapping_count=$(awk -F: -v user="$(id -un)" -v uid="$(id -u)" '($1==user || $1==uid) && $3>=65536 { n++ } END { print n+0 }' "/etc/$mapping" 2>/dev/null) || mapping_count=0
+            echo "current_user_${mapping}_ranges_ge_65536=$mapping_count"
+          done
+          for binary in newuidmap newgidmap rootlesskit slirp4netns fuse-overlayfs; do
+            if command -v "$binary" >/dev/null; then echo "${binary}=available"; else echo "${binary}=missing"; fi
+          done
           echo 'availability_probe_only=true'
           echo 'containment_proof=false'

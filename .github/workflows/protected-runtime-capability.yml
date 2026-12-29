@@ -9,7 +9,7 @@ permissions: {}
 jobs:
   probe:
     if: github.repository == 'erickcremona/EditoraTech-QA' && github.ref == 'refs/heads/qa-oci-verified' && github.event_name == 'push'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 2
     steps:
       - name: Check local installed runtime capability only
@@ -35,15 +35,21 @@ jobs:
           # Sudo is a privileged call: only the protected ref may execute this.
           # env -i removes runner/CI secrets, proxy and remote connection vars.
           # info can initialize local runtime metadata; no container is created.
-          info=$(/usr/bin/timeout 12s /usr/bin/sudo -n -- /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C HOME=/root /usr/bin/podman --remote=false info --format '{{.Host.Security.Rootless}}|{{.Host.CgroupManager}}|{{.Host.CgroupVersion}}|{{.Host.OCIRuntime.Name}}' 2>/dev/null) || info=''
-          case "$info" in
-            'false|systemd|v2|crun'|'false|systemd|v2|runc')
-              printf 'rootful_podman_probe=%s\n' "$info"
-              ;;
-            *)
-              echo 'rootful_podman_probe=unavailable_or_unsupported'
-              ;;
-          esac
+          if info=$(/usr/bin/timeout 12s /usr/bin/sudo -n -- /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C HOME=/root /usr/bin/podman --remote=false info --format '{{.Host.Security.Rootless}}|{{.Host.CgroupManager}}|{{.Host.CgroupVersion}}|{{.Host.OCIRuntime.Name}}' 2>/dev/null); then
+            echo 'rootful_podman_exit=0'
+            case "$info" in
+              'false|systemd|v2|crun'|'false|systemd|v2|runc')
+                printf 'rootful_podman_probe=%s\n' "$info"
+                ;;
+              *)
+                echo 'rootful_podman_probe=unexpected_output'
+                ;;
+            esac
+          else
+            rc=$?
+            printf 'rootful_podman_exit=%d\n' "$rc"
+            echo 'rootful_podman_probe=unavailable_or_unsupported'
+          fi
           # Nominal root list only; this does not establish delegation or enforcement.
           if c=$(/usr/bin/cat /sys/fs/cgroup/cgroup.controllers 2>/dev/null); then
             [[ " $c " == *" cpu "* && " $c " == *" memory "* && " $c " == *" pids "* ]] &&

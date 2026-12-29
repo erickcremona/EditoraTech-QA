@@ -9,7 +9,7 @@ permissions: {}
 jobs:
   probe:
     if: github.repository == 'erickcremona/EditoraTech-QA' && github.ref == 'refs/heads/qa-oci-verified' && github.event_name == 'push'
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
       - name: Check local installed runtime capability only
@@ -44,10 +44,10 @@ jobs:
               echo 'rootful_podman_probe=unavailable_or_unsupported'
               ;;
           esac
-          if [[ -r /sys/fs/cgroup/cgroup.controllers && -r /sys/fs/cgroup/cgroup.events ]]; then
-            c=$(/usr/bin/cat /sys/fs/cgroup/cgroup.controllers)
+          # Nominal root list only; this does not establish delegation or enforcement.
+          if c=$(/usr/bin/cat /sys/fs/cgroup/cgroup.controllers 2>/dev/null); then
             [[ " $c " == *" cpu "* && " $c " == *" memory "* && " $c " == *" pids "* ]] &&
               echo 'required_controllers_listed=yes' || echo 'required_controllers_listed=no'
           else
-            echo 'required_controllers_listed=no'
+            echo 'required_controllers_listed=unavailable'
           fi

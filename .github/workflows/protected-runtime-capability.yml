@@ -1,0 +1,53 @@
+# Not installed or active. Activate only after external ref/writer protections
+# and exact commit/tree/workflow review have been verified by the operator.
+name: Protected OCI capability probe
+on:
+  push:
+    branches: [qa-oci-verified]
+    paths: ['.github/workflows/protected-runtime-capability.yml']
+permissions: {}
+jobs:
+  probe:
+    if: github.repository == 'erickcremona/EditoraTech-QA' && github.ref == 'refs/heads/qa-oci-verified' && github.event_name == 'push'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 2
+    steps:
+      - name: Check local installed runtime capability only
+        shell: bash
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          trap 'echo container_started=false; echo containment_proof=false; echo product_validation=false' EXIT
+          # No checkout, image pull, container or VM, candidate code, secrets,
+          # Actions token, third-party action, sudoers or system configuration edit.
+          # This fixed probe does NOT establish containment or grant authority.
+          if [[ ! -x /usr/bin/podman || ! -x /usr/bin/sudo || ! -x /usr/bin/timeout ]]; then
+            echo 'rootful_podman_probe=unavailable'
+            exit 0
+          fi
+          v=$(/usr/bin/timeout 5s /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C /usr/bin/podman --version 2>/dev/null) || v=''
+          if [[ "$v" =~ ^podman[[:space:]]version[[:space:]][0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            printf 'podman_version=%s\n' "$v"
+          else
+            echo 'podman_version=unrecognized'
+            exit 0
+          fi
+          # Sudo is a privileged call: only the protected ref may execute this.
+          # env -i removes runner/CI secrets, proxy and remote connection vars.
+          # info can initialize local runtime metadata; no container is created.
+          info=$(/usr/bin/timeout 12s /usr/bin/sudo -n -- /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C HOME=/root /usr/bin/podman --remote=false info --format '{{.Host.Security.Rootless}}|{{.Host.CgroupManager}}|{{.Host.CgroupVersion}}|{{.Host.OCIRuntime.Name}}' 2>/dev/null) || info=''
+          case "$info" in
+            'false|systemd|v2|crun'|'false|systemd|v2|runc')
+              printf 'rootful_podman_probe=%s\n' "$info"
+              ;;
+            *)
+              echo 'rootful_podman_probe=unavailable_or_unsupported'
+              ;;
+          esac
+          if [[ -r /sys/fs/cgroup/cgroup.controllers && -r /sys/fs/cgroup/cgroup.events ]]; then
+            c=$(/usr/bin/cat /sys/fs/cgroup/cgroup.controllers)
+            [[ " $c " == *" cpu "* && " $c " == *" memory "* && " $c " == *" pids "* ]] &&
+              echo 'required_controllers_listed=yes' || echo 'required_controllers_listed=no'
+          else
+            echo 'required_controllers_listed=no'
+          fi

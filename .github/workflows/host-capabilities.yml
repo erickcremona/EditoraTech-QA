@@ -8,7 +8,11 @@ permissions:
   contents: read
 jobs:
   probe:
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 3
     steps:
       - name: Report synthetic QA host capabilities only
@@ -31,6 +35,25 @@ jobs:
           fi
           if systemctl --user show-environment >/dev/null 2>&1; then
             echo 'user_service_manager=available'
+            if systemd-run --user --wait --pipe --collect -p Delegate=yes /bin/bash -c '
+              set -eu
+              path=$(awk -F: '\''$1=="0" { print $3 }'\'' /proc/self/cgroup)
+              test -n "$path"
+              root="/sys/fs/cgroup$path"
+              test -w "$root"
+              echo "delegated_controllers=$(cat "$root/cgroup.controllers")"
+              mkdir "$root/supervisor"
+              echo $$ > "$root/supervisor/cgroup.procs"
+              echo "+cpu +memory +pids" > "$root/cgroup.subtree_control"
+              mkdir "$root/worker"
+              echo 134217728 > "$root/worker/memory.max"
+              echo 16 > "$root/worker/pids.max"
+              echo "50000 100000" > "$root/worker/cpu.max"
+              test "$(cat "$root/worker/memory.max")" = 134217728
+              test "$(cat "$root/worker/pids.max")" = 16
+              test "$(cat "$root/worker/cpu.max")" = "50000 100000"
+              rmdir "$root/worker"
+            '; then echo 'user_cgroup_delegation=available'; else echo 'user_cgroup_delegation=unavailable'; fi
           else
             echo 'user_service_manager=unavailable'
           fi

@@ -93,5 +93,26 @@ jobs:
           for binary in newuidmap newgidmap rootlesskit slirp4netns fuse-overlayfs; do
             if command -v "$binary" >/dev/null; then echo "${binary}=available"; else echo "${binary}=missing"; fi
           done
+          # Ordinary runner capability queries, no VM/container launch or elevated command.
+          if test -r /dev/kvm && test -w /dev/kvm; then
+            echo 'kvm_device_rw=yes'
+            if command -v python3 >/dev/null; then
+              python3 -c 'import os,fcntl; fd=os.open("/dev/kvm",os.O_RDWR|os.O_CLOEXEC); print("kvm_api_version="+str(fcntl.ioctl(fd,0xAE00,0))); os.close(fd)' 2>/dev/null || echo 'kvm_api_version=unavailable'
+            fi
+          else
+            echo 'kvm_device_rw=no'
+          fi
+          for binary in qemu-system-x86_64 qemu-img bwrap; do
+            if command -v "$binary" >/dev/null; then echo "${binary}=available"; else echo "${binary}=missing"; fi
+          done
+          if command -v podman >/dev/null; then
+            # Local info may initialize the installed rootless runtime's own metadata.
+            # Do not print paths, registries, host identity, arbitrary output or environment.
+            if info=$(timeout 15s env -u CONTAINER_HOST -u CONTAINER_CONNECTION podman --remote=false info --format '{{.Host.Security.Rootless}}|{{.Host.CgroupManager}}|{{.Host.CgroupVersion}}|{{json .Host.CgroupControllers}}' 2>/dev/null); then
+              if [[ "$info" =~ ^(true|false)\|(systemd|cgroupfs)\|(v1|v2)\|\[(\"[a-z_]+\"(,\"[a-z_]+\")*)?\]$ ]]; then echo "podman_host_info=$info"; else echo 'podman_host_info=unrecognized'; fi
+            else
+              echo 'podman_host_info=unavailable'
+            fi
+          fi
           echo 'availability_probe_only=true'
           echo 'containment_proof=false'

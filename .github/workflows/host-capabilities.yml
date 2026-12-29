@@ -1,0 +1,39 @@
+name: Linux runner capability probe
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/host-capabilities.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Report synthetic QA host capabilities only
+        shell: bash
+        run: |
+          set -eu
+          echo "cgroup_filesystem=$(stat -f -c %T /sys/fs/cgroup)"
+          if test -r /sys/fs/cgroup/cgroup.controllers; then
+            printf 'cgroup_controllers='
+            cat /sys/fs/cgroup/cgroup.controllers
+          else
+            echo 'cgroup_controllers=unavailable'
+          fi
+          if test -w /sys/fs/cgroup; then echo 'root_cgroup_writable=yes'; else echo 'root_cgroup_writable=no'; fi
+          if command -v bwrap >/dev/null; then echo 'bubblewrap=available'; else echo 'bubblewrap=missing'; fi
+          if command -v unshare >/dev/null && unshare --user --map-root-user --net true; then
+            echo 'private_user_net_namespace=available'
+          else
+            echo 'private_user_net_namespace=unavailable'
+          fi
+          if systemctl --user show-environment >/dev/null 2>&1; then
+            echo 'user_service_manager=available'
+          else
+            echo 'user_service_manager=unavailable'
+          fi
+          if test -e /dev/kvm; then echo 'kvm_device=present'; else echo 'kvm_device=missing'; fi
+          echo 'availability_probe_only=true'
+          echo 'containment_proof=false'

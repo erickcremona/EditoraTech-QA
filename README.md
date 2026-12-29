@@ -1,0 +1,1 @@
+# EditoraTech-QA

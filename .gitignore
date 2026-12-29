@@ -1,0 +1,7 @@
+node_modules/
+.editoratech/
+.env
+.env.*
+*.log
+qa-artifacts/
+.scratch/

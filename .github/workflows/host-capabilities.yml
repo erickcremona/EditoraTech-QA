@@ -67,5 +67,17 @@ jobs:
             getent "$entry" etqa-probe-name-never-created >/dev/null 2>&1 || probe_rc=$?
             echo "absent_${entry}_query_rc=$probe_rc"
           done
+          if command -v docker >/dev/null; then
+            echo 'docker_cli=available'
+            if docker version --format '{{.Server.Version}}' >/dev/null 2>&1; then
+              echo 'docker_daemon_read_only_query=available'
+              docker info --format 'docker_cgroup={{.CgroupDriver}}/{{.CgroupVersion}}' 2>/dev/null || echo 'docker_cgroup=unavailable'
+            else
+              echo 'docker_daemon_read_only_query=unavailable'
+            fi
+          else
+            echo 'docker_cli=missing'
+          fi
+          if command -v podman >/dev/null; then echo 'podman_cli=available'; else echo 'podman_cli=missing'; fi
           echo 'availability_probe_only=true'
           echo 'containment_proof=false'

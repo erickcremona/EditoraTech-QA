@@ -58,5 +58,14 @@ jobs:
             echo 'user_service_manager=unavailable'
           fi
           if test -e /dev/kvm; then echo 'kvm_device=present'; else echo 'kvm_device=missing'; fi
+          probe_rc=0
+          probe_load=$(systemctl show editoratech-qa-provision-fixture.service --property=LoadState --value 2>/dev/null) || probe_rc=$?
+          case "$probe_load" in not-found|loaded|masked|error) echo "missing_unit_load_state=$probe_load";; *) echo 'missing_unit_load_state=unrecognized';; esac
+          echo "missing_unit_query_rc=$probe_rc"
+          for entry in passwd group; do
+            probe_rc=0
+            getent "$entry" etqa-probe-name-never-created >/dev/null 2>&1 || probe_rc=$?
+            echo "absent_${entry}_query_rc=$probe_rc"
+          done
           echo 'availability_probe_only=true'
           echo 'containment_proof=false'

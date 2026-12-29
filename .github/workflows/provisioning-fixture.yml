@@ -65,6 +65,8 @@ jobs:
           ROOT_ID=
           UNIT_INVOCATION=
           PROVISION_OBSERVED=0
+          PHASE=initial_preconditions
+          FAILURE_LINE=0
           HAVE_ROOT=0
           HAVE_UNIT=0
           HAVE_WORK=0
@@ -76,7 +78,10 @@ jobs:
           non_admin() {
             local name="$1" response code
             if response=$(/usr/bin/sudo -n -l -U "$name" 2>&1); then return 1; else code=$?; fi
-            test "$code" = 1 && printf '%s\n' "$response" | grep -Eq "^User $name is not allowed to run sudo on [A-Za-z0-9_.-]+\.$"
+            if [ "$code" != 1 ]; then echo 'fixture_sudo_query_status=unexpected'; return 1; fi
+            if printf '%s\n' "$response" | grep -Eq "^User $name is not allowed to run sudo on [A-Za-z0-9_.-]+\.$"; then return 0; fi
+            echo 'fixture_sudo_policy_denial_text=unrecognized'
+            return 1
           }
           unit_absent() {
             local result
@@ -103,7 +108,7 @@ jobs:
           }
           cleanup() {
             result=$?
-            trap - EXIT
+            trap - EXIT ERR
             set +e
             bad=0
             if [ "$ATTEMPT_UNIT" = 1 ]; then
@@ -173,19 +178,22 @@ jobs:
             if [ "$HAVE_ROOT" = 1 ] && { [ -e "$ROOTDIR" ] || [ -L "$ROOTDIR" ]; }; then bad=1; fi
             echo 'product_validation=false'
             echo 'containment_proof=false'
-            if [ "$bad" = 1 ]; then echo 'fixture_cleanup=unconfirmed'; echo 'fixture_provisioning=blocked'; exit 1; fi
+            if [ "$bad" = 1 ]; then echo 'fixture_cleanup=unconfirmed'; printf 'fixture_failure_stage=%s\nfixture_failure_line=%s\n' "$PHASE" "$FAILURE_LINE"; echo 'fixture_provisioning=blocked'; exit 1; fi
             echo 'fixture_cleanup=verified'
             if [ "$result" = 0 ] && [ "$PROVISION_OBSERVED" = 1 ]; then
               echo 'fixture_provisioning=observed_not_full_isolation'
               exit 0
             fi
+            printf 'fixture_failure_stage=%s\nfixture_failure_line=%s\n' "$PHASE" "$FAILURE_LINE"
             echo 'fixture_provisioning=blocked'
             exit 1
           }
           trap cleanup EXIT
+          trap 'FAILURE_LINE=$LINENO' ERR
           trap 'exit 130' INT
           trap 'exit 143' TERM
           # Refuse collisions; no changes to preexisting identities/resources.
+          PHASE=collision_checks
           test ! -e "$ROOTDIR"
           test ! -L "$ROOTDIR"
           test ! -e "$CG"
@@ -194,19 +202,23 @@ jobs:
           absent passwd "$CAN"
           absent group "$SUP"
           absent group "$CAN"
+          PHASE=unit_absence_query
           unit_absent
+          PHASE=supervisor_identity_creation
           ATTEMPT_SUP=1
           /usr/sbin/useradd --system --no-create-home --shell /usr/sbin/nologin --user-group "$SUP"
           SUP_UID=$(id -u "$SUP")
           SUP_GID=$(id -g "$SUP")
           identity_matches "$SUP" "$SUP_UID" "$SUP_GID"
           HAVE_SUP=1
+          PHASE=candidate_identity_creation
           ATTEMPT_CAN=1
           /usr/sbin/useradd --system --no-create-home --shell /usr/sbin/nologin --user-group "$CAN"
           CAN_UID=$(id -u "$CAN")
           CAN_GID=$(id -g "$CAN")
           identity_matches "$CAN" "$CAN_UID" "$CAN_GID"
           HAVE_CAN=1
+          PHASE=distinct_identity_group_checks
           RUN_UID=$(id -u runner)
           test "$SUP_UID" != 0
           test "$CAN_UID" != 0
@@ -215,8 +227,12 @@ jobs:
           test "$CAN_UID" != "$RUN_UID"
           test "$(id -G "$SUP")" = "$SUP_GID"
           test "$(id -G "$CAN")" = "$CAN_GID"
+          PHASE=supervisor_sudo_policy
           non_admin "$SUP"
+          PHASE=candidate_sudo_policy
           non_admin "$CAN"
+          echo 'fixture_nonadmin_identities=verified'
+          PHASE=fixture_directory_setup
           mkdir -m 0711 -- "$ROOTDIR"
           ROOT_ID=$(stat -c '%d:%i:%u' "$ROOTDIR")
           test "${ROOT_ID##*:}" = 0
@@ -302,11 +318,13 @@ jobs:
           CANDIDATE
           chmod 0555 "$ROOTDIR/supervisor.sh" "$ROOTDIR/candidate.sh"
           # Operator root mounts bounded synthetic volumes in disposable VM only.
+          PHASE=fixture_tmpfs_mounts
           /usr/bin/mount -t tmpfs -o "size=64m,nr_inodes=512,uid=$CAN_UID,gid=$CAN_GID,mode=0700,nosuid,nodev,noexec" tmpfs "$WORK"
           HAVE_WORK=1
           /usr/bin/mount -t tmpfs -o "size=8m,nr_inodes=128,uid=$CAN_UID,gid=$CAN_GID,mode=0700,nosuid,nodev,noexec" tmpfs "$TEMP"
           HAVE_TEMP=1
           # Independently inspect effective filesystem and resource limits.
+          PHASE=fixture_tmpfs_verification
           /usr/bin/python3 - <<'PY'
           import os, stat
           for path, bytes_limit, inode_limit in (
@@ -334,8 +352,10 @@ jobs:
           test "$(stat -c %u "$TEMP")" = "$CAN_UID"
           test "$(stat -c %g "$TEMP")" = "$CAN_GID"
           echo 'fixture_tmpfs_limits=read_back'
+          PHASE=systemd_transient_unit_start
           ATTEMPT_UNIT=1
           /usr/bin/systemd-run --system --collect --unit="$UNIT" --property="User=$SUP" --property="Group=$SUP" --property="Delegate=cpu memory pids" --property=NoNewPrivileges=yes --property=KillMode=control-group --property=RuntimeMaxSec=40 --property=TimeoutStopSec=5s --property=Type=exec --property=UMask=0077 --property=StandardOutput=null --property=StandardError=null -- /bin/bash "$ROOTDIR/supervisor.sh" >/dev/null
+          PHASE=unit_identity_verification
           UNIT_INVOCATION=$(/usr/bin/systemctl show "$UNIT" --property=InvocationID --value)
           MAIN_PID=$(/usr/bin/systemctl show "$UNIT" --property=MainPID --value)
           [[ "$UNIT_INVOCATION" =~ ^[a-f0-9]{32}$ ]]
@@ -343,6 +363,7 @@ jobs:
           test "$(/usr/bin/systemctl show "$UNIT" --property=ControlGroup --value)" = "/system.slice/$UNIT"
           test "$(awk '/^Uid:/ {print $2}' "/proc/$MAIN_PID/status")" = "$SUP_UID"
           HAVE_UNIT=1
+          PHASE=supervisor_delegation_ready
           for attempt in $(seq 1 100); do
             test -e "$STATE/ready" && break
             /usr/bin/systemctl is-active --quiet "$UNIT" || exit 1
@@ -352,6 +373,7 @@ jobs:
           test "$(stat -c %u "$STATE/ready")" = "$SUP_UID"
           test "$(stat -c %u "$STAGE")" = "$SUP_UID"
           # Read limits from kernel outside supervisor, not from candidate logs.
+          PHASE=kernel_cgroup_limit_readback
           test "$(cat "$STAGE/memory.max")" = 134217728
           test "$(cat "$STAGE/memory.swap.max")" = 0
           test "$(cat "$STAGE/pids.max")" = 16
@@ -360,12 +382,14 @@ jobs:
           echo 'fixture_cgroup_limits=read_back'
           # Trusted root launcher joins the bounded group BEFORE exec into the
           # fixed, dedicated non-administrative fixture identity. No untrusted code.
+          PHASE=fixed_candidate_launch
           /bin/bash -c '
             set -eu
             printf "%s\n" "$$" > "$1/cgroup.procs"
             exec /usr/bin/setpriv --reuid="$2" --regid="$3" --clear-groups --no-new-privs --bounding-set=-all --inh-caps=-all --ambient-caps=-all /bin/bash "$4"
           ' fixture "$STAGE" "$CAN_UID" "$CAN_GID" "$ROOTDIR/candidate.sh" >/dev/null 2>&1 &
           CHILD_PID=$!
+          PHASE=candidate_ready_after_negative_checks
           for attempt in $(seq 1 50); do
             test -f "$WORK/candidate-ready" && break
             kill -0 "$CHILD_PID" 2>/dev/null || exit 1
@@ -373,6 +397,7 @@ jobs:
           done
           # The fixed fixture writes readiness after its negative checks and
           # spawning a known child. Validate the marker and both kernel members.
+          PHASE=candidate_readiness_marker_validation
           MEMBER_PID=$(/usr/bin/python3 - "$WORK/candidate-ready" "$CAN_UID" "$CAN_GID" <<'PY'
           import os, stat, sys, re
           path, uid, gid = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
@@ -393,6 +418,7 @@ jobs:
           grep -qx "$CHILD_PID" "$STAGE/cgroup.procs"
           grep -qx "$MEMBER_PID" "$STAGE/cgroup.procs"
           test "$(wc -l < "$STAGE/cgroup.procs")" -eq 2
+          PHASE=candidate_pid_identity_lineage_checks
           # Root reads actual process status and child lineage; no log self-attestation.
           /usr/bin/python3 - "$CHILD_PID" "$MEMBER_PID" "$CAN_UID" "$CAN_GID" <<'PY'
           import os, sys
@@ -412,6 +438,7 @@ jobs:
           echo 'fixture_distinct_identity_nnp_caps=observed'
           echo 'fixture_group_membership_and_negative_permission_checks=observed'
           # Ask the nonroot delegated supervisor to terminate all descendants.
+          PHASE=supervisor_reap
           touch "$STATE/stop"
           for attempt in $(seq 1 80); do
             test -f "$STATE/done" && break
@@ -429,4 +456,5 @@ jobs:
           test "$code" = 137
           echo 'fixture_descendant_reap=observed'
           PROVISION_OBSERVED=1
+          PHASE=physical_fixture_observed_pending_cleanup
           ROOT
